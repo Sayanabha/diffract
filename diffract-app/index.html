@@ -1,0 +1,2297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Δ Diffract — Code Review</title>
+
+<!-- Fonts -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Berkeley+Mono:ital,wght@0,100..700;1,100..700&family=Syne:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+<!-- Monaco Editor -->
+<link rel="stylesheet" data-name="vs/editor/editor.main" href="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/editor/editor.main.min.css">
+
+<!-- CodeMirror 6 via esm.sh bundled approach — we'll use CDN umd builds -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/css/css.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/xml/xml.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/htmlmixed/htmlmixed.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/rust/rust.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/go/go.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/clike/clike.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/shell/shell.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/markdown/markdown.min.js"></script>
+
+<!-- jsdiff for LCS-based line diffing -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsdiff/5.1.0/diff.min.js"></script>
+
+<!-- diff-match-patch for word-level diffing within modified lines -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/diff-match-patch/20121119/diff_match_patch.js"></script>
+
+<style>
+/* ═══════════════════════════════════════════════════════════
+   DESIGN SYSTEM — Palette: Deep Void + Phosphor Amber
+   Aesthetic: Terminal-luxury. Refined dark IDE meets artisan tool.
+   Font stack: Syne (display) + Berkeley Mono (code)
+═══════════════════════════════════════════════════════════ */
+:root {
+  /* Core palette */
+  --void:        #0b0d11;
+  --void-1:      #0f1117;
+  --void-2:      #141720;
+  --void-3:      #1a1e2a;
+  --void-4:      #1f2433;
+  --void-5:      #252b3d;
+  --surface:     #2a3045;
+  --surface-1:   #323855;
+
+  /* Phosphor amber accent */
+  --amber:       #f0a020;
+  --amber-dim:   #b87818;
+  --amber-glow:  rgba(240,160,32,0.12);
+  --amber-glow2: rgba(240,160,32,0.06);
+
+  /* Semantic diff colors — muted, professional */
+  --add-bg:      rgba(74,186,114,0.10);
+  --add-gutter:  rgba(74,186,114,0.22);
+  --add-word:    rgba(74,186,114,0.30);
+  --add-border:  rgba(74,186,114,0.5);
+
+  --del-bg:      rgba(255,90,90,0.10);
+  --del-gutter:  rgba(255,90,90,0.22);
+  --del-word:    rgba(255,90,90,0.28);
+  --del-border:  rgba(255,90,90,0.5);
+
+  --mod-bg:      rgba(120,160,255,0.09);
+  --mod-gutter:  rgba(120,160,255,0.22);
+  --mod-word-a:  rgba(74,186,114,0.35);
+  --mod-word-d:  rgba(255,90,90,0.35);
+  --mod-border:  rgba(120,160,255,0.4);
+
+  /* Text */
+  --text-primary:   #e8eaf2;
+  --text-secondary: #8890a8;
+  --text-muted:     #4d556e;
+  --text-accent:    #f0a020;
+
+  /* Borders */
+  --border:      rgba(255,255,255,0.07);
+  --border-2:    rgba(255,255,255,0.12);
+
+  /* Fonts */
+  --font-display: 'Syne', system-ui, sans-serif;
+  --font-mono:    'Berkeley Mono', 'Fira Code', 'JetBrains Mono', monospace;
+
+  /* Sizing */
+  --header-h:    54px;
+  --toolbar-h:   48px;
+  --gutter-w:    52px;
+  --radius:      6px;
+  --radius-lg:   10px;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--void);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ─── LAYOUT ─── */
+#app {
+  display: grid;
+  grid-template-rows: var(--header-h) var(--toolbar-current-h, var(--toolbar-h)) 1fr;
+  height: 100vh;
+  overflow: hidden;
+  transition: grid-template-rows 0.18s ease;
+}
+#app.toolbar-collapsed {
+  grid-template-rows: var(--header-h) 0px 1fr;
+  transition: grid-template-rows 0.18s ease;
+}
+
+/* ─── HEADER ─── */
+#header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  background: var(--void-1);
+  border-bottom: 1px solid var(--border);
+  position: relative;
+  z-index: 100;
+}
+
+#logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  text-decoration: none;
+  user-select: none;
+}
+
+#logo .delta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  background: var(--amber);
+  color: var(--void);
+  font-size: 14px;
+  font-weight: 800;
+  border-radius: 5px;
+  line-height: 1;
+}
+
+#logo .name { color: var(--text-primary); }
+#logo .tag  { color: var(--text-muted); font-weight: 400; font-size: 12px; margin-left: 2px; }
+
+#header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ─── TOOLBAR ─── */
+#toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  background: var(--void-2);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  position: relative;
+  z-index: 90;
+  /* Clip content when collapsing so items don't bleed through */
+  clip-path: inset(0);
+}
+#toolbar::-webkit-scrollbar { display: none; }
+
+/* Drag handle — lives at the bottom edge of the toolbar */
+#toolbar-drag {
+  position: absolute;
+  bottom: 0; left: 0; right: 0;
+  height: 5px;
+  cursor: ns-resize;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#toolbar-drag:hover .drag-dots,
+#toolbar-drag.dragging .drag-dots { opacity: 1; }
+.drag-dots {
+  display: flex;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+.drag-dots span {
+  width: 3px; height: 3px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+/* Collapse toggle button — sits in header, right of logo area */
+#btn-toolbar-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px; height: 24px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  background: var(--void-3);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s;
+  flex-shrink: 0;
+}
+#btn-toolbar-toggle:hover { background: var(--void-5); color: var(--text-primary); }
+#btn-toolbar-toggle svg { transition: transform 0.18s ease; }
+#app.toolbar-collapsed #btn-toolbar-toggle svg { transform: rotate(180deg); }
+
+/* Collapsed state: toolbar row collapses to 0, show a thin amber hairline */
+#toolbar-collapsed-strip {
+  display: none;
+  position: absolute;
+  top: var(--header-h);
+  left: 0; right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, var(--amber-dim), transparent);
+  opacity: 0.5;
+  z-index: 95;
+  cursor: ns-resize;
+}
+#app.toolbar-collapsed #toolbar-collapsed-strip { display: block; }
+
+.toolbar-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border-2);
+  flex-shrink: 0;
+}
+
+.toolbar-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ─── MAIN WORKSPACE ─── */
+#workspace {
+  display: grid;
+  /* columns driven by JS via --split-left / --split-right CSS vars */
+  grid-template-columns: var(--split-left, 1fr) 5px var(--split-right, 1fr);
+  grid-template-rows: 1fr;
+  overflow: hidden;
+  background: var(--void);
+  position: relative;
+}
+
+/* Side-by-side: 3 cols (left | splitter | right) */
+#workspace.view-side {
+  grid-template-columns: var(--split-left, 1fr) 5px var(--split-right, 1fr);
+}
+/* Inline/unified: single col, no splitter */
+#workspace.view-inline { grid-template-columns: 1fr; }
+
+/* ─── PANEL SPLITTER ─── */
+#panel-splitter {
+  grid-column: 2;
+  grid-row: 1;
+  width: 5px;
+  cursor: col-resize;
+  background: var(--border);
+  position: relative;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s;
+  user-select: none;
+}
+#panel-splitter:hover,
+#panel-splitter.dragging { background: var(--amber-dim); }
+#panel-splitter::after {
+  content: '';
+  display: block;
+  width: 1px;
+  height: 40px;
+  border-radius: 1px;
+  background: var(--amber);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+#panel-splitter:hover::after,
+#panel-splitter.dragging::after { opacity: 0.7; }
+
+/* When inline view: hide splitter */
+#workspace.view-inline #panel-splitter { display: none; }
+
+/* ─── PANELS ─── */
+.panel {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  position: relative;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  height: 36px;
+  background: var(--void-2);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-shrink: 0;
+}
+
+.panel-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.panel-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-family: var(--font-mono);
+}
+.badge-del { background: var(--del-gutter); color: #ff8080; }
+.badge-add { background: var(--add-gutter); color: #6bd48a; }
+.badge-mod { background: var(--mod-gutter); color: #8aabff; }
+
+.panel-body {
+  overflow: hidden;
+  position: relative;
+  /* height:100% so diff-pane inside gets the full remaining space */
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ─── DIFF OUTPUT PANELS ─── */
+.diff-pane {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;  /* critical: lets flex child shrink and scroll */
+  position: relative;
+  background: var(--void-1);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.diff-table col.gutter { width: var(--gutter-w); }
+.diff-table col.content { width: calc(100% - var(--gutter-w)); }
+
+.diff-row { display: table-row; }
+
+.diff-gutter {
+  display: table-cell;
+  width: var(--gutter-w);
+  padding: 0 8px;
+  text-align: right;
+  user-select: none;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  vertical-align: top;
+  line-height: 1.6;
+  white-space: nowrap;
+  border-right: 2px solid transparent;
+  transition: all 0.15s;
+}
+
+.diff-content {
+  display: table-cell;
+  padding: 0 12px 0 10px;
+  white-space: pre;
+  overflow: hidden;
+  vertical-align: top;
+  line-height: 1.6;
+  word-break: break-all;
+  min-width: 0;
+}
+
+/* Line type backgrounds */
+.line-add    .diff-gutter { background: var(--add-gutter); border-right-color: var(--add-border); color: #6bd48a; }
+.line-add    .diff-content { background: var(--add-bg); }
+.line-del    .diff-gutter { background: var(--del-gutter); border-right-color: var(--del-border); color: #ff8080; }
+.line-del    .diff-content { background: var(--del-bg); }
+.line-mod-a  .diff-gutter { background: var(--add-gutter); border-right-color: var(--add-border); color: #6bd48a; }
+.line-mod-a  .diff-content { background: var(--add-bg); }
+.line-mod-d  .diff-gutter { background: var(--del-gutter); border-right-color: var(--del-border); color: #ff8080; }
+.line-mod-d  .diff-content { background: var(--del-bg); }
+.line-ctx    .diff-gutter { background: transparent; }
+.line-ctx    .diff-content { background: transparent; }
+.line-empty  .diff-gutter { background: var(--void-3); border-right-color: transparent; }
+.line-empty  .diff-content { background: var(--void-3); }
+
+/* Side-by-side prefix indicators */
+.pfx { opacity: 0.55; user-select: none; margin-right: 6px; font-weight: 600; }
+.pfx-add { color: #6bd48a; }
+.pfx-del { color: #ff8080; }
+.pfx-mod { color: #8aabff; }
+
+/* Word-level highlight spans */
+.word-add { background: var(--add-word);  border-radius: 2px; padding: 0 1px; }
+.word-del { background: var(--del-word);  border-radius: 2px; padding: 0 1px; text-decoration: line-through; text-decoration-color: rgba(255,90,90,0.6); }
+.word-mod-a { background: var(--mod-word-a); border-radius: 2px; padding: 0 1px; }
+.word-mod-d { background: var(--mod-word-d); border-radius: 2px; padding: 0 1px; text-decoration: line-through; text-decoration-color: rgba(255,90,90,0.5); }
+
+/* Hunk header rows */
+.hunk-header td {
+  background: var(--void-4);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  padding: 4px 12px;
+  border-top: 1px solid var(--border-2);
+  border-bottom: 1px solid var(--border-2);
+}
+.hunk-header .hunk-info { color: var(--amber-dim); }
+
+/* Inline diff specific */
+.inline-pfx {
+  display: inline-block;
+  width: 14px;
+  margin-right: 8px;
+  text-align: center;
+  font-weight: 700;
+  opacity: 0.7;
+}
+
+/* ─── EDITOR CONTAINERS ─── */
+.editor-wrap {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* ─── INPUT PANELS (side by side) ─── */
+#input-area {
+  display: contents; /* children go directly into workspace grid */
+}
+
+#input-area.hidden { display: none !important; }
+#diff-area { display: contents; }
+#diff-area.hidden { display: none; }
+
+/* ─── BUTTONS ─── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  background: var(--void-3);
+  color: var(--text-secondary);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+  user-select: none;
+  letter-spacing: 0.01em;
+}
+.btn:hover {
+  background: var(--void-5);
+  color: var(--text-primary);
+  border-color: var(--border-2);
+}
+.btn.active, .btn[data-active="true"] {
+  background: var(--amber-glow);
+  border-color: var(--amber-dim);
+  color: var(--amber);
+}
+.btn-primary {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: var(--void);
+  font-weight: 700;
+}
+.btn-primary:hover {
+  background: #f5b040;
+  border-color: #f5b040;
+  color: var(--void);
+}
+.btn-sm { padding: 4px 8px; font-size: 11px; }
+.btn-icon { padding: 6px 8px; }
+
+/* ─── SEGMENTED CONTROL ─── */
+.seg-ctrl {
+  display: flex;
+  background: var(--void-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.seg-btn {
+  padding: 5px 11px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.12s;
+  border: none;
+  background: none;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.seg-btn:not(:last-child) { border-right: 1px solid var(--border); }
+.seg-btn.active {
+  background: var(--amber-glow);
+  color: var(--amber);
+}
+.seg-btn:hover:not(.active) {
+  background: var(--void-4);
+  color: var(--text-primary);
+}
+
+/* ─── SELECT ─── */
+.styled-select {
+  appearance: none;
+  background: var(--void-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 24px 5px 9px;
+  cursor: pointer;
+  outline: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%238890a8'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  transition: all 0.12s;
+}
+.styled-select:hover, .styled-select:focus {
+  border-color: var(--amber-dim);
+  color: var(--text-primary);
+}
+.styled-select option { background: var(--void-2); }
+
+/* ─── CHECKBOX TOGGLE ─── */
+.toggle-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+.toggle-wrap input { display: none; }
+.toggle-track {
+  width: 28px; height: 16px;
+  background: var(--void-5);
+  border: 1px solid var(--border-2);
+  border-radius: 99px;
+  position: relative;
+  transition: all 0.15s;
+}
+.toggle-thumb {
+  position: absolute;
+  top: 2px; left: 2px;
+  width: 10px; height: 10px;
+  background: var(--text-muted);
+  border-radius: 50%;
+  transition: all 0.15s;
+}
+.toggle-wrap input:checked ~ .toggle-track { background: var(--amber-glow); border-color: var(--amber-dim); }
+.toggle-wrap input:checked ~ .toggle-track .toggle-thumb { transform: translateX(12px); background: var(--amber); }
+.toggle-label { font-size: 11px; font-weight: 600; color: var(--text-secondary); letter-spacing: 0.02em; }
+
+/* ─── STATS BAR ─── */
+#stats-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+}
+
+.stat {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+.stat-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+}
+.stat-add  { color: #6bd48a; }
+.stat-del  { color: #ff8080; }
+.stat-mod  { color: #8aabff; }
+.stat-dot-add { background: #6bd48a; }
+.stat-dot-del { background: #ff8080; }
+.stat-dot-mod { background: #8aabff; }
+
+/* ─── EMPTY / PLACEHOLDER ─── */
+.diff-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 12px;
+  color: var(--text-muted);
+  font-family: var(--font-display);
+}
+.diff-empty-icon { font-size: 36px; opacity: 0.3; }
+.diff-empty h3 { font-size: 14px; font-weight: 600; color: var(--text-secondary); }
+.diff-empty p  { font-size: 12px; text-align: center; max-width: 260px; line-height: 1.6; }
+
+/* ─── FILE UPLOAD ZONE ─── */
+.upload-zone {
+  border: 1.5px dashed var(--border-2);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.upload-zone:hover { border-color: var(--amber-dim); color: var(--amber); }
+
+/* ─── NOTIFICATION / TOAST ─── */
+#toast {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  background: var(--void-5);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
+  padding: 10px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  z-index: 9999;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: all 0.2s ease;
+  pointer-events: none;
+}
+#toast.show { opacity: 1; transform: translateY(0); }
+#toast.success { border-left: 3px solid #6bd48a; }
+#toast.error   { border-left: 3px solid #ff8080; }
+
+/* ─── SCROLLBAR STYLING ─── */
+.diff-pane::-webkit-scrollbar { width: 6px; height: 6px; }
+.diff-pane::-webkit-scrollbar-track { background: var(--void-1); }
+.diff-pane::-webkit-scrollbar-thumb { background: var(--void-5); border-radius: 3px; }
+.diff-pane::-webkit-scrollbar-thumb:hover { background: var(--surface); }
+
+/* ─── MONACO OVERRIDES (applied after load) ─── */
+.monaco-editor .margin { background: transparent !important; }
+.monaco-editor-background { background: var(--void-1) !important; }
+
+/* ─── INPUT PANES ─── */
+/* display:contents dissolves wrapper so children go straight into workspace grid */
+#input-area { display: contents; }
+.input-panel {
+  display: grid;
+  grid-template-rows: 36px 1fr;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  min-width: 0;
+}
+#pane-old { grid-column: 1; grid-row: 1; }
+#pane-new { grid-column: 3; grid-row: 1; }
+#pane-old.hidden, #pane-new.hidden { display: none; }
+.input-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  background: var(--void-2);
+  border-bottom: 1px solid var(--border);
+}
+.input-panel-header .panel-title { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+
+/* ─── CODEMIRROR OVERRIDES ─── */
+.CodeMirror {
+  height: 100%;
+  font-family: var(--font-mono) !important;
+  font-size: 13px;
+  background: var(--void-1) !important;
+  color: var(--text-primary) !important;
+  border: none;
+  line-height: 1.6;
+}
+.CodeMirror-gutters {
+  background: var(--void-2) !important;
+  border-right: 1px solid var(--border) !important;
+  width: var(--gutter-w) !important;
+}
+.CodeMirror-linenumber { color: var(--text-muted) !important; font-size: 11px; }
+.CodeMirror-cursor { border-left: 2px solid var(--amber) !important; }
+.CodeMirror-selected { background: rgba(240,160,32,0.15) !important; }
+.CodeMirror-focused .CodeMirror-selected { background: rgba(240,160,32,0.18) !important; }
+.CodeMirror-scroll { overflow-y: scroll !important; }
+
+/* Context-collapse control */
+.ctx-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* ─── INLINE DIFF PANE ─── */
+#inline-pane {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: 36px 1fr;
+}
+
+/* ─── HIDDEN ─── */
+.hidden { display: none !important; }
+
+/* ─── LOADING ─── */
+#loading-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(11,13,17,0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 500;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+#loading-overlay.show { opacity: 1; pointer-events: all; }
+.spinner {
+  width: 24px; height: 24px;
+  border: 2px solid var(--border-2);
+  border-top-color: var(--amber);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Word diff toggle */
+.word-diff-info {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: var(--void-4);
+  border: 1px solid var(--border);
+  letter-spacing: 0.02em;
+}
+
+/* Context lines expansion */
+.expand-row td {
+  background: var(--void-3);
+  padding: 3px 12px;
+  font-size: 11px;
+  color: var(--amber-dim);
+  cursor: pointer;
+  text-align: center;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  transition: background 0.12s;
+}
+.expand-row:hover td { background: var(--void-4); color: var(--amber); }
+
+/* Scroll sync indicator */
+#sync-bar {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 2px;
+  background: var(--amber-glow2);
+  pointer-events: none;
+}
+</style>
+</head>
+
+<body>
+<div id="app">
+
+  <!-- Thin strip shown when toolbar is collapsed — click or drag to restore -->
+  <div id="toolbar-collapsed-strip" title="Drag to expand toolbar" onmousedown="ToolbarResize.startDrag(event)"></div>
+
+  <!-- ═══ HEADER ═══ -->
+  <header id="header">
+    <div id="logo">
+      <span class="delta">Δ</span>
+      <span class="name">Diffract</span>
+      <span class="tag">/ code review</span>
+    </div>
+
+    <div id="header-controls">
+      <!-- Toolbar collapse toggle -->
+      <button id="btn-toolbar-toggle" title="Toggle toolbar (or drag its bottom edge)" onclick="ToolbarResize.toggle()">
+        <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 4l4 4 4-4"/></svg>
+      </button>
+
+      <!-- Stats bar (visible after diff) -->
+      <div id="stats-bar" class="hidden">
+        <span class="stat stat-add"><span class="stat-dot stat-dot-add"></span><span id="stat-add-val">0</span> added</span>
+        <span class="stat stat-del"><span class="stat-dot stat-dot-del"></span><span id="stat-del-val">0</span> removed</span>
+        <span class="stat stat-mod"><span class="stat-dot stat-dot-mod"></span><span id="stat-mod-val">0</span> modified</span>
+      </div>
+
+      <!-- Copy button -->
+      <button class="btn btn-sm btn-icon" id="btn-copy" title="Copy diff as text" onclick="App.copyDiff()">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M3 11H2a1 1 0 01-1-1V2a1 1 0 011-1h8a1 1 0 011 1v1"/></svg>
+      </button>
+
+      <!-- Clear -->
+      <button class="btn btn-sm" onclick="App.clearAll()">Clear</button>
+    </div>
+  </header>
+
+  <!-- ═══ TOOLBAR ═══ -->
+  <div id="toolbar">
+
+    <!-- Drag handle at bottom of toolbar -->
+    <div id="toolbar-drag" onmousedown="ToolbarResize.startDrag(event)">
+      <div class="drag-dots"><span></span><span></span><span></span><span></span><span></span></div>
+    </div>
+
+    <!-- View mode -->
+    <span class="toolbar-label">View</span>
+    <div class="seg-ctrl">
+      <button class="seg-btn active" id="seg-edit" onclick="App.setMode('edit')">Edit</button>
+      <button class="seg-btn" id="seg-diff" onclick="App.setMode('diff')">Diff</button>
+    </div>
+
+    <div class="toolbar-sep"></div>
+
+    <!-- Diff layout -->
+    <span class="toolbar-label">Layout</span>
+    <div class="seg-ctrl">
+      <button class="seg-btn active" id="seg-side" onclick="App.setLayout('side')">Side‑by‑side</button>
+      <button class="seg-btn" id="seg-inline" onclick="App.setLayout('inline')">Inline</button>
+    </div>
+
+    <div class="toolbar-sep"></div>
+
+    <!-- Language -->
+    <span class="toolbar-label">Lang</span>
+    <select class="styled-select" id="lang-select" onchange="App.setLang(this.value)">
+      <option value="auto">Auto-detect</option>
+      <option value="javascript">JavaScript</option>
+      <option value="typescript">TypeScript</option>
+      <option value="python">Python</option>
+      <option value="css">CSS</option>
+      <option value="html">HTML</option>
+      <option value="rust">Rust</option>
+      <option value="go">Go</option>
+      <option value="java">Java</option>
+      <option value="cpp">C++</option>
+      <option value="shell">Shell</option>
+      <option value="markdown">Markdown</option>
+      <option value="text">Plain text</option>
+    </select>
+
+    <div class="toolbar-sep"></div>
+
+    <!-- Word diff toggle -->
+    <label class="toggle-wrap" title="Toggle word-level diff highlighting">
+      <input type="checkbox" id="word-diff-toggle" checked onchange="App.setWordDiff(this.checked)">
+      <span class="toggle-track"><span class="toggle-thumb"></span></span>
+      <span class="toggle-label">Word diff</span>
+    </label>
+
+    <div class="toolbar-sep"></div>
+
+    <!-- Context lines -->
+    <span class="toolbar-label">Context</span>
+    <div class="seg-ctrl">
+      <button class="seg-btn active" id="ctx-3" onclick="App.setContext(3)">3</button>
+      <button class="seg-btn" id="ctx-5" onclick="App.setContext(5)">5</button>
+      <button class="seg-btn" id="ctx-full" onclick="App.setContext(-1)">All</button>
+    </div>
+
+    <div class="toolbar-sep"></div>
+
+    <!-- File upload -->
+    <label class="upload-zone" title="Upload old file">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 10V2M5 5l3-3 3 3"/><path d="M2 12v1a1 1 0 001 1h10a1 1 0 001-1v-1"/></svg>
+      Old file
+      <input type="file" id="file-old" style="display:none" onchange="App.loadFile('old', this)">
+    </label>
+    <label class="upload-zone" title="Upload new file">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 10V2M5 5l3-3 3 3"/><path d="M2 12v1a1 1 0 001 1h10a1 1 0 001-1v-1"/></svg>
+      New file
+      <input type="file" id="file-new" style="display:none" onchange="App.loadFile('new', this)">
+    </label>
+
+    <div class="toolbar-sep"></div>
+
+    <!-- Compare button -->
+    <button class="btn btn-primary" onclick="App.runDiff()">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
+      Compare
+    </button>
+
+  </div>
+
+  <!-- ═══ WORKSPACE ═══ -->
+  <div id="workspace">
+
+    <!-- ─── EDIT MODE: Input panels with Monaco editors ─── -->
+    <div id="input-area">
+      <!-- Old code panel — grid col 1 -->
+      <div class="input-panel" id="pane-old">
+        <div class="input-panel-header">
+          <span class="panel-title">Old / Base</span>
+          <span class="panel-badge badge-del" id="old-lines-badge" style="display:none"></span>
+        </div>
+        <div class="panel-body" id="monaco-old-wrap" style="height:100%"></div>
+      </div>
+      <!-- New code panel — grid col 3 -->
+      <div class="input-panel" id="pane-new">
+        <div class="input-panel-header">
+          <span class="panel-title">New / Head</span>
+          <span class="panel-badge badge-add" id="new-lines-badge" style="display:none"></span>
+        </div>
+        <div class="panel-body" id="monaco-new-wrap" style="height:100%"></div>
+      </div>
+    </div>
+
+    <!-- ─── PANEL SPLITTER — always present, hidden in inline view ─── -->
+    <div id="panel-splitter" onmousedown="PanelSplit.startDrag(event)" title="Drag to resize panels · Double-click to reset">
+    </div>
+
+    <!-- ─── DIFF MODE: Side-by-side diff panes ─── -->
+    <div id="diff-left" class="hidden" style="grid-column:1;grid-row:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;">
+      <div class="panel-header">
+        <span class="panel-title">Old / Base</span>
+        <span id="diff-left-badges"></span>
+      </div>
+      <div class="panel-body">
+        <div class="diff-pane" id="diff-pane-left">
+          <div class="diff-empty">
+            <div class="diff-empty-icon">◈</div>
+            <h3>No diff yet</h3>
+            <p>Enter code in both panels and click Compare</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="diff-right" class="hidden" style="grid-column:3;grid-row:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;">
+      <div class="panel-header">
+        <span class="panel-title">New / Head</span>
+        <span id="diff-right-badges"></span>
+      </div>
+      <div class="panel-body">
+        <div class="diff-pane" id="diff-pane-right">
+        </div>
+      </div>
+    </div>
+
+    <!-- ─── DIFF MODE: Inline/Unified pane ─── -->
+    <div id="inline-pane" class="hidden" style="grid-column:1/-1;grid-row:1;display:flex;flex-direction:column;overflow:hidden;">
+      <div class="panel-header">
+        <span class="panel-title">Unified diff</span>
+        <span id="inline-badges"></span>
+      </div>
+      <div class="panel-body">
+        <div class="diff-pane" id="diff-pane-inline">
+        </div>
+      </div>
+    </div>
+
+    <!-- Loading overlay -->
+    <div id="loading-overlay">
+      <div class="spinner"></div>
+    </div>
+
+  </div><!-- /workspace -->
+
+</div><!-- /app -->
+
+<!-- Toast notification -->
+<div id="toast"></div>
+
+<!-- ═══ MONACO LOADER ═══ -->
+<script>
+var require = { paths: { 'vs': 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs' } };
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/loader.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/editor/editor.main.nls.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/editor/editor.main.js"></script>
+
+<script>
+/* ═══════════════════════════════════════════════════════════
+   DIFFRACT — Core Application Logic
+   Architecture:
+     App         — top-level controller, state, public API
+     DiffEngine  — line + word diffing (jsdiff + diff-match-patch)
+     DiffRenderer— produces HTML for side-by-side + inline views
+     EditorManager — Monaco instances management
+     ScrollSync  — bidirectional scroll locking for side-by-side
+     LangDetect  — heuristic language detection from content
+     Storage     — localStorage-backed persistence
+═══════════════════════════════════════════════════════════ */
+
+/* ─── Storage helper ─── */
+const Storage = {
+  KEY_LANG:    'diffract_lang',
+  KEY_LAYOUT:  'diffract_layout',
+  KEY_WDIFF:   'diffract_worddiff',
+  KEY_CTX:     'diffract_context',
+  KEY_OLD:     'diffract_old',
+  KEY_NEW:     'diffract_new',
+
+  get: (k, fallback = null) => { try { const v = localStorage.getItem(k); return v !== null ? JSON.parse(v) : fallback; } catch { return fallback; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+/* ─── Language detection heuristics ─── */
+const LangDetect = {
+  /* Returns a CodeMirror mode string */
+  detect(text) {
+    if (!text || text.length < 20) return 'text';
+    const t = text.slice(0, 4000);
+    if (/^\s*(import|export|const|let|var|function|class|=>|async|await)/.test(t) &&
+        /[;{}()]/.test(t)) {
+      return /:\s*(string|number|boolean|void|any|Record|Array|Promise)/.test(t)
+        ? 'text' : 'javascript'; // simplified TS detection
+    }
+    if (/^\s*def |^\s*import |^\s*from |^\s*class |:#/.test(t) && /:\s*$/.test(t.split('\n')[1] || '')) return 'python';
+    if (/^\s*(fn |use |let |mut |impl |struct |enum |pub )/.test(t)) return 'rust';
+    if (/^\s*(package |import \"|func |type |var |const |:= )/.test(t)) return 'go';
+    if (/^\s*(<html|<!DOCTYPE|<head|<body|<div|<span)/i.test(t)) return 'htmlmixed';
+    if (/^\s*(\.|#|\*|@media|@keyframes|body\s*\{)/.test(t)) return 'css';
+    if (/^\s*(public|private|protected|class|interface|void|int|String)\b/.test(t)) return 'text'; // java/c++
+    if (/^\s*(#!\/bin|echo |export |source |alias )/.test(t)) return 'shell';
+    if (/^\s*(#\s|\*\s|##\s|```|\[.*\]\()/.test(t)) return 'markdown';
+    return 'text';
+  },
+
+  /* Map our UI lang selection to CodeMirror mode */
+  toCodeMirrorMode(lang) {
+    const map = {
+      javascript: 'javascript', typescript: 'javascript',
+      python: 'python', css: 'css', html: 'htmlmixed',
+      rust: 'rust', go: 'go', java: 'text', cpp: 'text',
+      shell: 'shell', markdown: 'markdown', text: 'text',
+    };
+    return map[lang] || 'text';
+  },
+
+  /* Map to Monaco language ID */
+  toMonacoLang(lang) {
+    const map = {
+      javascript: 'javascript', typescript: 'typescript',
+      python: 'python', css: 'css', html: 'html',
+      rust: 'rust', go: 'go', java: 'java', cpp: 'cpp',
+      shell: 'shell', markdown: 'markdown', text: 'plaintext',
+      auto: 'plaintext',
+    };
+    return map[lang] || 'plaintext';
+  }
+};
+
+/* ─── Diff engine ─── */
+const DiffEngine = {
+  /* Similarity ratio between two strings — used to classify add+del pairs as "modified" */
+  similarity(a, b) {
+    if (!a && !b) return 1;
+    if (!a || !b) return 0;
+    const longer = a.length > b.length ? a : b;
+    const shorter = a.length > b.length ? b : a;
+    const longerLen = longer.length;
+    if (longerLen === 0) return 1;
+    return (longerLen - this._editDistance(longer, shorter)) / longerLen;
+  },
+
+  _editDistance(a, b) {
+    /* Fast Levenshtein — only needed on short strings (single lines) */
+    const m = Math.min(a.length, 200), n = Math.min(b.length, 200);
+    const dp = Array.from({length: m + 1}, (_, i) => [i]);
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        dp[i][j] = a[i-1] === b[j-1]
+          ? dp[i-1][j-1]
+          : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1]);
+      }
+    }
+    return dp[m][n];
+  },
+
+  /*
+   * computeLineDiff(oldText, newText)
+   * Returns an array of hunk objects, each containing diff lines.
+   * Uses Diff.diffLines from jsdiff (LCS-based).
+   * Pairs add+remove sequences of equal or similar length as "modified".
+   *
+   * Output line object shape:
+   *   { type: 'ctx'|'add'|'del'|'mod-a'|'mod-d', oldLine, newLine, text, pairText? }
+   */
+  computeLineDiff(oldText, newText) {
+    // jsdiff produces an array of change objects: { value, added, removed, count }
+    const changes = Diff.diffLines(oldText, newText, { newlineIsToken: false });
+
+    const lines = []; // flat array of line descriptors
+
+    let i = 0;
+    while (i < changes.length) {
+      const c = changes[i];
+
+      if (!c.added && !c.removed) {
+        // Context lines
+        const ctxLines = c.value.split('\n');
+        if (ctxLines[ctxLines.length - 1] === '') ctxLines.pop();
+        for (const l of ctxLines) lines.push({ type: 'ctx', text: l });
+        i++;
+        continue;
+      }
+
+      // Look ahead: if we have a removed block immediately followed by an added block,
+      // try to pair them as modifications
+      if (c.removed && i + 1 < changes.length && changes[i+1].added) {
+        const delChunk = changes[i];
+        const addChunk = changes[i+1];
+        const delLines = delChunk.value.split('\n'); if (delLines[delLines.length-1] === '') delLines.pop();
+        const addLines = addChunk.value.split('\n'); if (addLines[addLines.length-1] === '') addLines.pop();
+
+        // Pair lines that are similar (similarity > 0.35 threshold)
+        const minLen = Math.min(delLines.length, addLines.length);
+        const maxLen = Math.max(delLines.length, addLines.length);
+
+        // Strategy: pair min(len) lines as modified if avg similarity > 0.35
+        let pairedCount = 0;
+        for (let p = 0; p < minLen; p++) {
+          const sim = this.similarity(delLines[p], addLines[p]);
+          if (sim > 0.3) pairedCount++;
+        }
+        const avgPair = minLen > 0 ? pairedCount / minLen : 0;
+
+        if (avgPair > 0.4 && minLen > 0) {
+          // Pair the overlapping lines as modifications
+          for (let p = 0; p < minLen; p++) {
+            const sim = this.similarity(delLines[p], addLines[p]);
+            if (sim > 0.3) {
+              lines.push({ type: 'mod-d', text: delLines[p], pairText: addLines[p] });
+              lines.push({ type: 'mod-a', text: addLines[p], pairText: delLines[p] });
+            } else {
+              lines.push({ type: 'del', text: delLines[p] });
+              lines.push({ type: 'add', text: addLines[p] });
+            }
+          }
+          // Remaining lines are pure add/del
+          for (let p = minLen; p < delLines.length; p++) lines.push({ type: 'del', text: delLines[p] });
+          for (let p = minLen; p < addLines.length; p++) lines.push({ type: 'add', text: addLines[p] });
+        } else {
+          // Low similarity — treat as pure del + add
+          for (const l of delLines) lines.push({ type: 'del', text: l });
+          for (const l of addLines) lines.push({ type: 'add', text: l });
+        }
+        i += 2;
+        continue;
+      }
+
+      // Pure add or del
+      const chunkLines = c.value.split('\n'); if (chunkLines[chunkLines.length-1] === '') chunkLines.pop();
+      const t = c.added ? 'add' : 'del';
+      for (const l of chunkLines) lines.push({ type: t, text: l });
+      i++;
+    }
+
+    return lines;
+  },
+
+  /*
+   * computeWordDiff(oldLine, newLine)
+   * Uses diff-match-patch for fine-grained word/char diff.
+   * Returns { oldHtml, newHtml } — HTML strings with <span> highlights.
+   */
+  computeWordDiff(oldLine, newLine) {
+    if (typeof diff_match_patch === 'undefined') {
+      return { oldHtml: escHtml(oldLine), newHtml: escHtml(newLine) };
+    }
+    const dmp = new diff_match_patch();
+    // Semantic diff on words (split by word boundary then diff chars)
+    const diffs = dmp.diff_main(oldLine, newLine);
+    dmp.diff_cleanupSemantic(diffs);
+
+    let oldHtml = '', newHtml = '';
+    for (const [op, data] of diffs) {
+      const escaped = escHtml(data);
+      if (op === 0) { // equal
+        oldHtml += escaped;
+        newHtml += escaped;
+      } else if (op === -1) { // delete
+        oldHtml += `<span class="word-del">${escaped}</span>`;
+      } else if (op === 1) { // insert
+        newHtml += `<span class="word-add">${escaped}</span>`;
+      }
+    }
+    return { oldHtml, newHtml };
+  },
+
+  /* Compute statistics */
+  computeStats(lines) {
+    let added = 0, deleted = 0, modified = 0;
+    let seenModA = new Set();
+    for (const l of lines) {
+      if (l.type === 'add') added++;
+      else if (l.type === 'del') deleted++;
+      else if (l.type === 'mod-a') {
+        if (!seenModA.has(l.text)) { modified++; seenModA.add(l.text); }
+      }
+    }
+    return { added, deleted, modified };
+  },
+};
+
+/* ─── HTML escaping utility ─── */
+function escHtml(str) {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/* ─── Diff Renderer ─── */
+const DiffRenderer = {
+  /* Render side-by-side diff into two pane containers.
+     Left shows old lines (context + deleted/mod-d),
+     Right shows new lines (context + added/mod-a).
+     Empty spacer rows maintain alignment across panels. */
+  renderSideBySide(lines, leftEl, rightEl, opts = {}) {
+    const { contextLines = 3, wordDiff = true } = opts;
+
+    /* Build aligned row pairs for side-by-side view.
+       Each entry: { leftRow, rightRow } where each is { type, text, lineNum } or null (spacer) */
+    const pairs = this._buildAlignedPairs(lines);
+
+    /* Apply context collapsing (hide long unchanged runs) */
+    const groups = contextLines >= 0
+      ? this._applyContext(pairs, contextLines)
+      : [{ type: 'show', pairs }];
+
+    let leftHtml = '<table class="diff-table"><colgroup><col class="gutter"><col class="content"></colgroup><tbody>';
+    let rightHtml = '<table class="diff-table"><colgroup><col class="gutter"><col class="content"></colgroup><tbody>';
+
+    for (const group of groups) {
+      if (group.type === 'collapse') {
+        const info = `@@ -${group.startOld},${group.countOld} +${group.startNew},${group.countNew} @@`;
+        const collapsedData = encodeURIComponent(JSON.stringify(group.pairs));
+        leftHtml += `<tr class="expand-row" data-side="left" onclick="DiffRenderer.expandGroup(this, '${collapsedData}', 'left')"><td colspan="2">↕ ${group.pairs.length} unchanged lines &nbsp;<span style="opacity:0.5;font-size:10px">${info}</span></td></tr>`;
+        rightHtml += `<tr class="expand-row" data-side="right" onclick="DiffRenderer.expandGroup(this, '${collapsedData}', 'right')"><td colspan="2">↕ ${group.pairs.length} unchanged lines</td></tr>`;
+        continue;
+      }
+
+      for (const pair of group.pairs) {
+        leftHtml += this._renderSBSRow(pair.left, pair.right, 'left', wordDiff);
+        rightHtml += this._renderSBSRow(pair.right, pair.left, 'right', wordDiff);
+      }
+    }
+
+    leftHtml += '</tbody></table>';
+    rightHtml += '</tbody></table>';
+
+    leftEl.innerHTML = leftHtml;
+    rightEl.innerHTML = rightHtml;
+  },
+
+  /* Build (left, right) row pairs for alignment */
+  _buildAlignedPairs(lines) {
+    const pairs = [];
+    let oldLineNum = 1, newLineNum = 1;
+    let i = 0;
+
+    while (i < lines.length) {
+      const l = lines[i];
+
+      if (l.type === 'ctx') {
+        pairs.push({ left: { type: 'ctx', text: l.text, lineNum: oldLineNum }, right: { type: 'ctx', text: l.text, lineNum: newLineNum } });
+        oldLineNum++; newLineNum++;
+        i++;
+        continue;
+      }
+
+      if (l.type === 'mod-d') {
+        // mod-d is always followed immediately by mod-a (from engine above)
+        const next = lines[i+1];
+        if (next && next.type === 'mod-a') {
+          pairs.push({
+            left:  { type: 'mod-d', text: l.text, pairText: l.pairText, lineNum: oldLineNum },
+            right: { type: 'mod-a', text: next.text, pairText: next.pairText, lineNum: newLineNum },
+          });
+          oldLineNum++; newLineNum++; i += 2;
+          continue;
+        }
+      }
+
+      if (l.type === 'del') {
+        // Check if next is add — show aligned
+        const next = lines[i+1];
+        if (next && next.type === 'add') {
+          pairs.push({
+            left:  { type: 'del', text: l.text, lineNum: oldLineNum },
+            right: { type: 'add', text: next.text, lineNum: newLineNum },
+          });
+          oldLineNum++; newLineNum++; i += 2;
+          continue;
+        }
+        // Orphan del
+        pairs.push({ left: { type: 'del', text: l.text, lineNum: oldLineNum }, right: null });
+        oldLineNum++; i++;
+        continue;
+      }
+
+      if (l.type === 'add') {
+        pairs.push({ left: null, right: { type: 'add', text: l.text, lineNum: newLineNum } });
+        newLineNum++; i++;
+        continue;
+      }
+
+      i++;
+    }
+
+    return pairs;
+  },
+
+  /* Apply context window — returns groups of shown/collapsed pairs */
+  _applyContext(pairs, ctx) {
+    if (ctx < 0) return [{ type: 'show', pairs }];
+
+    const changed = pairs.map(p =>
+      !p.left || !p.right || p.left.type !== 'ctx' || p.right.type !== 'ctx'
+    );
+
+    // Mark lines within ctx of any changed line as "show"
+    const show = new Array(pairs.length).fill(false);
+    for (let i = 0; i < pairs.length; i++) {
+      if (changed[i]) {
+        for (let j = Math.max(0, i - ctx); j <= Math.min(pairs.length - 1, i + ctx); j++) {
+          show[j] = true;
+        }
+      }
+    }
+
+    const groups = [];
+    let currentGroup = null;
+    let collapseStart = -1;
+
+    for (let i = 0; i < pairs.length; i++) {
+      if (show[i]) {
+        if (collapseStart >= 0) {
+          // Flush collapse group
+          const collapsedPairs = pairs.slice(collapseStart, i);
+          if (collapsedPairs.length <= 2 * ctx) {
+            // Too small to collapse — just show
+            if (!currentGroup) { currentGroup = { type: 'show', pairs: [] }; groups.push(currentGroup); }
+            currentGroup.pairs.push(...collapsedPairs);
+          } else {
+            groups.push({ type: 'collapse', pairs: collapsedPairs, startOld: collapseStart+1, countOld: collapsedPairs.length, startNew: collapseStart+1, countNew: collapsedPairs.length });
+            currentGroup = null;
+          }
+          collapseStart = -1;
+        }
+        if (!currentGroup) { currentGroup = { type: 'show', pairs: [] }; groups.push(currentGroup); }
+        currentGroup.pairs.push(pairs[i]);
+      } else {
+        if (collapseStart < 0) collapseStart = i;
+        currentGroup = null;
+      }
+    }
+    if (collapseStart >= 0) {
+      const collapsedPairs = pairs.slice(collapseStart);
+      groups.push({ type: 'collapse', pairs: collapsedPairs, startOld: collapseStart+1, countOld: collapsedPairs.length, startNew: collapseStart+1, countNew: collapsedPairs.length });
+    }
+
+    return groups;
+  },
+
+  /* Render a single side-by-side row */
+  _renderSBSRow(cell, counterCell, side, wordDiff) {
+    if (!cell) {
+      // Spacer row
+      return `<tr class="line-empty"><td class="diff-gutter"></td><td class="diff-content"></td></tr>`;
+    }
+
+    const type = cell.type;
+    let content;
+
+    if (wordDiff && (type === 'mod-a' || type === 'mod-d') && cell.pairText !== undefined) {
+      // Word-level diff
+      const wd = DiffEngine.computeWordDiff(
+        type === 'mod-d' ? cell.text    : cell.pairText,
+        type === 'mod-a' ? cell.text    : cell.pairText
+      );
+      content = side === 'left'
+        ? (type === 'mod-d' ? wd.oldHtml : escHtml(cell.text))
+        : (type === 'mod-a' ? wd.newHtml : escHtml(cell.text));
+    } else {
+      content = escHtml(cell.text);
+    }
+
+    const rowClass = `line-${type}`;
+    const lineNum = cell.lineNum || '';
+
+    return `<tr class="${rowClass}"><td class="diff-gutter">${lineNum}</td><td class="diff-content">${content}</td></tr>`;
+  },
+
+  /* Expand a collapsed group inline */
+  expandGroup(rowEl, dataEncoded, side) {
+    const pairs = JSON.parse(decodeURIComponent(dataEncoded));
+    const wordDiff = document.getElementById('word-diff-toggle').checked;
+    let html = '';
+    for (const pair of pairs) {
+      const cell = side === 'left' ? pair.left : pair.right;
+      html += this._renderSBSRow(cell, side === 'left' ? pair.right : pair.left, side, wordDiff);
+    }
+    const tmp = document.createElement('tbody');
+    tmp.innerHTML = html;
+    const parent = rowEl.parentNode;
+    const rows = Array.from(tmp.children);
+    for (const r of rows) parent.insertBefore(r, rowEl);
+    parent.removeChild(rowEl);
+
+    // Re-sync scroll after expansion
+    ScrollSync.sync(document.getElementById('diff-pane-left'), document.getElementById('diff-pane-right'));
+  },
+
+  /* ── Inline / Unified diff renderer ── */
+  renderInline(lines, paneEl, opts = {}) {
+    const { contextLines = 3, wordDiff = true } = opts;
+
+    let oldLineNum = 1, newLineNum = 1;
+
+    // Build flat list of inline rows first
+    const rows = [];
+    let i = 0;
+    while (i < lines.length) {
+      const l = lines[i];
+      if (l.type === 'ctx') {
+        rows.push({ kind: 'ctx', oldN: oldLineNum, newN: newLineNum, text: l.text });
+        oldLineNum++; newLineNum++;
+      } else if (l.type === 'del') {
+        rows.push({ kind: 'del', oldN: oldLineNum, text: l.text });
+        oldLineNum++;
+      } else if (l.type === 'add') {
+        rows.push({ kind: 'add', newN: newLineNum, text: l.text });
+        newLineNum++;
+      } else if (l.type === 'mod-d') {
+        const next = lines[i+1];
+        if (wordDiff && next && next.type === 'mod-a') {
+          const wd = DiffEngine.computeWordDiff(l.text, next.text);
+          rows.push({ kind: 'mod-d', oldN: oldLineNum, text: l.text, wordHtml: wd.oldHtml });
+          rows.push({ kind: 'mod-a', newN: newLineNum, text: next.text, wordHtml: wd.newHtml });
+          oldLineNum++; newLineNum++; i += 2;
+          continue;
+        } else {
+          rows.push({ kind: 'del', oldN: oldLineNum, text: l.text });
+          oldLineNum++;
+        }
+      } else if (l.type === 'mod-a') {
+        rows.push({ kind: 'add', newN: newLineNum, text: l.text });
+        newLineNum++;
+      }
+      i++;
+    }
+
+    // Apply context collapsing
+    const changed = rows.map(r => r.kind !== 'ctx');
+    const show = new Array(rows.length).fill(false);
+    if (contextLines >= 0) {
+      for (let j = 0; j < rows.length; j++) {
+        if (changed[j]) {
+          for (let k = Math.max(0, j - contextLines); k <= Math.min(rows.length - 1, j + contextLines); k++) show[k] = true;
+        }
+      }
+    } else {
+      show.fill(true);
+    }
+
+    let html = '<table class="diff-table"><colgroup><col class="gutter" style="width:42px"><col class="gutter" style="width:42px"><col class="content"></colgroup><tbody>';
+
+    let collapseStart = -1;
+    for (let j = 0; j <= rows.length; j++) {
+      const atEnd = j === rows.length;
+      if (!atEnd && show[j]) {
+        if (collapseStart >= 0) {
+          const count = j - collapseStart;
+          html += `<tr class="expand-row"><td colspan="3">↕ ${count} unchanged lines</td></tr>`;
+          collapseStart = -1;
+        }
+        const r = rows[j];
+        const lineClass = r.kind === 'ctx' ? 'line-ctx' : r.kind === 'del' || r.kind === 'mod-d' ? 'line-del' : 'line-add';
+        const pfx = r.kind === 'ctx' ? ' ' : r.kind === 'del' || r.kind === 'mod-d' ? '-' : '+';
+        const pfxClass = r.kind === 'ctx' ? '' : r.kind === 'del' || r.kind === 'mod-d' ? 'pfx-del' : 'pfx-add';
+        const oldN = r.oldN || '';
+        const newN = r.newN || '';
+        const content = r.wordHtml || escHtml(r.text);
+        html += `<tr class="${lineClass}"><td class="diff-gutter">${oldN}</td><td class="diff-gutter">${newN}</td><td class="diff-content"><span class="inline-pfx ${pfxClass}">${pfx}</span>${content}</td></tr>`;
+      } else if (!atEnd && !show[j]) {
+        if (collapseStart < 0) collapseStart = j;
+      }
+    }
+
+    html += '</tbody></table>';
+    paneEl.innerHTML = html;
+  },
+};
+
+/* ─── Scroll synchronization ─── */
+const ScrollSync = {
+  _active: true,
+  _locked: false,
+  _left:   null,
+  _right:  null,
+  _leftHandler:  null,
+  _rightHandler: null,
+
+  init(leftEl, rightEl) {
+    // Always destroy old listeners before attaching new ones —
+    // otherwise every renderSideBySide call stacks another pair of handlers
+    this.destroy();
+    this._left  = leftEl;
+    this._right = rightEl;
+
+    this._leftHandler  = () => this._onScroll(leftEl,  rightEl);
+    this._rightHandler = () => this._onScroll(rightEl, leftEl);
+
+    leftEl.addEventListener('scroll',  this._leftHandler,  { passive: true });
+    rightEl.addEventListener('scroll', this._rightHandler, { passive: true });
+  },
+
+  destroy() {
+    if (this._left  && this._leftHandler)  this._left.removeEventListener('scroll',  this._leftHandler);
+    if (this._right && this._rightHandler) this._right.removeEventListener('scroll', this._rightHandler);
+    this._leftHandler = this._rightHandler = null;
+  },
+
+  _onScroll(source, target) {
+    if (!this._active || this._locked) return;
+    this._locked = true;
+    // GitHub-style: sync by scroll percentage so aligned rows stay aligned
+    // even when the two panes have different total heights
+    const maxScroll = source.scrollHeight - source.clientHeight;
+    if (maxScroll <= 0) { this._locked = false; return; }
+    const pct = source.scrollTop / maxScroll;
+    const targetMax = target.scrollHeight - target.clientHeight;
+    target.scrollTop = pct * targetMax;
+    requestAnimationFrame(() => { this._locked = false; });
+  },
+
+  sync() {
+    if (!this._left || !this._right) return;
+    this._onScroll(this._left, this._right);
+  },
+};
+
+/* ─── Editor Manager (Monaco) ─── */
+const EditorManager = {
+  _oldEditor: null,
+  _newEditor: null,
+  _lang: 'plaintext',
+
+  /* Monaco theme definition */
+  defineTheme() {
+    monaco.editor.defineTheme('diffract-dark', {
+      base: 'vs-dark',
+      inherit: true,
+      rules: [
+        { token: 'comment', foreground: '4d556e', fontStyle: 'italic' },
+        { token: 'keyword', foreground: 'c792ea' },
+        { token: 'string', foreground: 'c3e88d' },
+        { token: 'number', foreground: 'f78c6c' },
+        { token: 'type', foreground: 'ffcb6b' },
+        { token: 'function', foreground: '82aaff' },
+        { token: 'variable', foreground: 'eeffff' },
+        { token: 'operator', foreground: '89ddff' },
+      ],
+      colors: {
+        'editor.background': '#0f1117',
+        'editor.foreground': '#e8eaf2',
+        'editor.lineHighlightBackground': '#1a1e2a',
+        'editorLineNumber.foreground': '#4d556e',
+        'editorLineNumber.activeForeground': '#f0a020',
+        'editor.selectionBackground': '#f0a02026',
+        'editor.inactiveSelectionBackground': '#f0a02014',
+        'editorCursor.foreground': '#f0a020',
+        'editorGutter.background': '#0f1117',
+        'scrollbarSlider.background': '#2a304580',
+        'scrollbarSlider.hoverBackground': '#3238559f',
+      },
+    });
+  },
+
+  create(containerId, value, lang) {
+    const container = document.getElementById(containerId);
+    if (!container) return null;
+    const editor = monaco.editor.create(container, {
+      value,
+      language: lang,
+      theme: 'diffract-dark',
+      fontFamily: "'Berkeley Mono', 'Fira Code', 'JetBrains Mono', monospace",
+      fontSize: 13,
+      lineHeight: 20.8, // 13 * 1.6
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      automaticLayout: true,
+      wordWrap: 'off',
+      padding: { top: 8, bottom: 8 },
+      lineNumbers: 'on',
+      renderLineHighlight: 'line',
+      scrollbar: { verticalScrollbarSize: 6, horizontalScrollbarSize: 6 },
+      glyphMargin: false,
+      folding: true,
+      bracketPairColorization: { enabled: true },
+      quickSuggestions: false,
+      suggest: { enabled: false },
+    });
+    return editor;
+  },
+
+  init(oldVal, newVal, lang) {
+    this.defineTheme();
+    this._oldEditor = this.create('monaco-old-wrap', oldVal, lang);
+    this._newEditor = this.create('monaco-new-wrap', newVal, lang);
+  },
+
+  getValue(which) {
+    const ed = which === 'old' ? this._oldEditor : this._newEditor;
+    return ed ? ed.getValue() : '';
+  },
+
+  setValue(which, val) {
+    const ed = which === 'old' ? this._oldEditor : this._newEditor;
+    if (ed) ed.setValue(val);
+  },
+
+  setLang(lang) {
+    const mlang = LangDetect.toMonacoLang(lang);
+    if (this._oldEditor) monaco.editor.setModelLanguage(this._oldEditor.getModel(), mlang);
+    if (this._newEditor) monaco.editor.setModelLanguage(this._newEditor.getModel(), mlang);
+  },
+
+  layout() {
+    if (this._oldEditor) this._oldEditor.layout();
+    if (this._newEditor) this._newEditor.layout();
+  },
+};
+
+/* ─── Toast notification ─── */
+function showToast(msg, type = 'success', duration = 2200) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = `show ${type}`;
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.className = ''; }, duration);
+}
+
+/* ─── Main Application Controller ─── */
+const App = {
+  _mode:     'edit',      // 'edit' | 'diff'
+  _layout:   'side',      // 'side' | 'inline'
+  _lang:     'auto',
+  _wordDiff: true,
+  _context:  3,
+  _lines:    null,        // last computed diff lines
+
+  init() {
+    // Restore from storage
+    this._lang    = Storage.get(Storage.KEY_LANG,   'auto');
+    this._layout  = Storage.get(Storage.KEY_LAYOUT, 'side');
+    this._wordDiff= Storage.get(Storage.KEY_WDIFF,  true);
+    this._context = Storage.get(Storage.KEY_CTX,    3);
+    const oldVal  = Storage.get(Storage.KEY_OLD,    SAMPLE_OLD);
+    const newVal  = Storage.get(Storage.KEY_NEW,    SAMPLE_NEW);
+
+    // Apply restored settings to UI
+    document.getElementById('lang-select').value = this._lang;
+    document.getElementById('word-diff-toggle').checked = this._wordDiff;
+    this._updateContextUI();
+    this._updateLayoutUI();
+
+    // Wait for Monaco to be available
+    this._waitForMonaco(() => {
+      EditorManager.init(oldVal, newVal, LangDetect.toMonacoLang(this._lang));
+      // Auto-compare if we have content
+      if (oldVal && newVal && (oldVal !== SAMPLE_OLD || newVal !== SAMPLE_NEW)) {
+        setTimeout(() => this.runDiff(), 400);
+      }
+    });
+  },
+
+  _waitForMonaco(cb) {
+    if (typeof monaco !== 'undefined') { cb(); return; }
+    setTimeout(() => this._waitForMonaco(cb), 100);
+  },
+
+  /* ── Mode: edit vs diff ── */
+  setMode(mode) {
+    this._mode = mode;
+    document.getElementById('seg-edit').classList.toggle('active', mode === 'edit');
+    document.getElementById('seg-diff').classList.toggle('active', mode === 'diff');
+
+    const inputArea = document.getElementById('input-area');
+    const left      = document.getElementById('diff-left');
+    const right     = document.getElementById('diff-right');
+    const inline    = document.getElementById('inline-pane');
+    const split     = document.getElementById('panel-splitter');
+
+   if (mode === 'edit') {
+  inputArea.style.display = 'contents';
+
+  left.classList.add('hidden');
+  right.classList.add('hidden');
+  inline.classList.add('hidden');
+
+  left.style.display  = 'none';
+  right.style.display = 'none';
+  inline.style.display = 'none';
+
+  split.style.display = '';
+  EditorManager.layout();
+} else {
+      // Hide Monaco panels
+      inputArea.style.display = 'none';
+      this._showDiffPanes();
+    }
+  },
+
+  _showDiffPanes() {
+    const left   = document.getElementById('diff-left');
+    const right  = document.getElementById('diff-right');
+    const inline = document.getElementById('inline-pane');
+    const split  = document.getElementById('panel-splitter');
+    const ws     = document.getElementById('workspace');
+
+    if (this._layout === 'side') {
+    left.classList.remove('hidden');
+    right.classList.remove('hidden');
+    inline.classList.add('hidden');
+
+    left.style.display   = 'flex';
+    right.style.display  = 'flex';
+    inline.style.display = 'none';
+      split.style.display  = '';
+      ws.className = 'view-side';
+    } else {
+  // ✅ Proper visibility control
+  left.classList.add('hidden');
+  right.classList.add('hidden');
+  inline.classList.remove('hidden');
+
+  left.style.display   = 'none';
+  right.style.display  = 'none';
+  inline.style.display = 'flex';
+
+  split.style.display  = 'none';
+  ws.className = 'view-inline';
+
+  // 🔧 CRITICAL: fix black screen
+  requestAnimationFrame(() => {
+    // inline diff is DOM-rendered, but force repaint anyway
+    inline.offsetHeight; // trigger reflow
+  });
+}
+    // Re-init scroll sync (destroy old listeners first — handled inside init)
+    ScrollSync.init(
+      document.getElementById('diff-pane-left'),
+      document.getElementById('diff-pane-right')
+    );
+  },
+
+  /* ── Layout: side vs inline ── */
+  setLayout(layout) {
+    this._layout = layout;
+    Storage.set(Storage.KEY_LAYOUT, layout);
+    document.getElementById('seg-side').classList.toggle('active', layout === 'side');
+    document.getElementById('seg-inline').classList.toggle('active', layout === 'inline');
+    if (this._mode === 'diff' && this._lines) {
+      this._showDiffPanes();
+      this._renderCurrentDiff();
+    }
+    this._updateLayoutUI();
+  },
+
+  _updateLayoutUI() {
+    document.getElementById('seg-side').classList.toggle('active', this._layout === 'side');
+    document.getElementById('seg-inline').classList.toggle('active', this._layout === 'inline');
+  },
+
+  /* ── Language ── */
+  setLang(lang) {
+    this._lang = lang;
+    Storage.set(Storage.KEY_LANG, lang);
+    EditorManager.setLang(lang);
+    if (this._lines) this._renderCurrentDiff();
+  },
+
+  /* ── Word diff ── */
+  setWordDiff(enabled) {
+    this._wordDiff = enabled;
+    Storage.set(Storage.KEY_WDIFF, enabled);
+    if (this._lines) this._renderCurrentDiff();
+  },
+
+  /* ── Context lines ── */
+  setContext(n) {
+    this._context = n;
+    Storage.set(Storage.KEY_CTX, n);
+    this._updateContextUI();
+    if (this._lines) this._renderCurrentDiff();
+  },
+
+  _updateContextUI() {
+    ['3', '5', 'full'].forEach(id => {
+      document.getElementById(`ctx-${id}`).classList.remove('active');
+    });
+    const map = { 3: 'ctx-3', 5: 'ctx-5', [-1]: 'ctx-full' };
+    const id = map[this._context] || 'ctx-3';
+    document.getElementById(id)?.classList.add('active');
+  },
+
+  /* ── Main diff computation ── */
+  runDiff() {
+    const oldText = EditorManager.getValue('old');
+    const newText = EditorManager.getValue('new');
+
+    // Persist to storage (throttled — only save up to 500KB each)
+    if (oldText.length < 500000) Storage.set(Storage.KEY_OLD, oldText);
+    if (newText.length < 500000) Storage.set(Storage.KEY_NEW, newText);
+
+    if (!oldText.trim() && !newText.trim()) {
+      showToast('Both panels are empty', 'error'); return;
+    }
+
+    // Auto language detection
+    if (this._lang === 'auto') {
+      const detected = LangDetect.detect(oldText || newText);
+      EditorManager.setLang(detected);
+    }
+
+    // Show loading for large files
+    const total = oldText.length + newText.length;
+    if (total > 50000) {
+      document.getElementById('loading-overlay').classList.add('show');
+    }
+
+    // Defer to allow repaint
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        try {
+          this._lines = DiffEngine.computeLineDiff(oldText, newText);
+          this._updateStats();
+          // Switch to diff mode FIRST so panels are visible before we render into them
+          this.setMode('diff');
+          // Then render — panels are now in the DOM and have dimensions
+          this._renderCurrentDiff();
+          document.getElementById('stats-bar').classList.remove('hidden');
+          showToast('Diff computed', 'success');
+        } catch (err) {
+          console.error('Diff error:', err);
+          showToast('Diff computation failed: ' + err.message, 'error');
+        } finally {
+          document.getElementById('loading-overlay').classList.remove('show');
+        }
+      }, 30);
+    });
+  },
+
+  _renderCurrentDiff() {
+    if (!this._lines) return;
+    const opts = { contextLines: this._context, wordDiff: this._wordDiff };
+
+    if (this._layout === 'side') {
+      DiffRenderer.renderSideBySide(
+        this._lines,
+        document.getElementById('diff-pane-left'),
+        document.getElementById('diff-pane-right'),
+        opts
+      );
+      ScrollSync.init(
+        document.getElementById('diff-pane-left'),
+        document.getElementById('diff-pane-right')
+      );
+    } else {
+      DiffRenderer.renderInline(
+        this._lines,
+        document.getElementById('diff-pane-inline'),
+        opts
+      );
+    }
+  },
+
+  _updateStats() {
+    if (!this._lines) return;
+    const s = DiffEngine.computeStats(this._lines);
+    document.getElementById('stat-add-val').textContent = s.added;
+    document.getElementById('stat-del-val').textContent = s.deleted;
+    document.getElementById('stat-mod-val').textContent = s.modified;
+  },
+
+  /* ── File upload ── */
+  loadFile(which, inputEl) {
+    const file = inputEl.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      EditorManager.setValue(which, e.target.result);
+      showToast(`Loaded ${file.name}`, 'success');
+      // Auto-detect language from extension
+      if (this._lang === 'auto') {
+        const ext = file.name.split('.').pop().toLowerCase();
+        const extMap = {
+          js: 'javascript', ts: 'typescript', py: 'python',
+          css: 'css', html: 'html', htm: 'html', rs: 'rust',
+          go: 'go', java: 'java', cpp: 'cpp', c: 'cpp',
+          sh: 'shell', bash: 'shell', md: 'markdown',
+        };
+        if (extMap[ext]) {
+          document.getElementById('lang-select').value = extMap[ext];
+          this._lang = extMap[ext];
+          Storage.set(Storage.KEY_LANG, this._lang);
+          EditorManager.setLang(this._lang);
+        }
+      }
+    };
+    reader.readAsText(file);
+    inputEl.value = ''; // reset so same file can be re-uploaded
+  },
+
+  /* ── Copy diff as text ── */
+  copyDiff() {
+    if (!this._lines) { showToast('No diff to copy', 'error'); return; }
+    const lines = this._lines;
+    let text = '';
+    let oldN = 1, newN = 1;
+    for (const l of lines) {
+      if (l.type === 'ctx')   { text += `  ${l.text}\n`; oldN++; newN++; }
+      else if (l.type === 'del') { text += `- ${l.text}\n`; oldN++; }
+      else if (l.type === 'add') { text += `+ ${l.text}\n`; newN++; }
+      else if (l.type === 'mod-d') { text += `- ${l.text}\n`; oldN++; }
+      else if (l.type === 'mod-a') { text += `+ ${l.text}\n`; newN++; }
+    }
+    navigator.clipboard.writeText(text).then(
+      () => showToast('Diff copied to clipboard', 'success'),
+      () => showToast('Clipboard access denied', 'error')
+    );
+  },
+
+  /* ── Clear ── */
+  clearAll() {
+    EditorManager.setValue('old', '');
+    EditorManager.setValue('new', '');
+    this._lines = null;
+    document.getElementById('stats-bar').classList.add('hidden');
+    document.getElementById('diff-pane-left').innerHTML = '';
+    document.getElementById('diff-pane-right').innerHTML = '';
+    document.getElementById('diff-pane-inline').innerHTML = '';
+    Storage.set(Storage.KEY_OLD, '');
+    Storage.set(Storage.KEY_NEW, '');
+    this.setMode('edit');
+    showToast('Cleared', 'success');
+  },
+};
+
+/* ═══ Sample code for first-time users ═══ */
+const SAMPLE_OLD = `// UserService.js — v1.2
+import { db } from './database';
+import { hashPassword } from './crypto';
+
+export class UserService {
+  constructor() {
+    this.cache = new Map();
+    this.maxRetries = 3;
+  }
+
+  async getUser(id) {
+    if (this.cache.has(id)) {
+      return this.cache.get(id);
+    }
+    const user = await db.users.findOne({ id });
+    if (user) {
+      this.cache.set(id, user);
+    }
+    return user;
+  }
+
+  async createUser(email, password) {
+    const existing = await db.users.findOne({ email });
+    if (existing) {
+      throw new Error('Email already registered');
+    }
+    const hashedPwd = await hashPassword(password);
+    const user = await db.users.create({
+      email,
+      password: hashedPwd,
+      createdAt: new Date(),
+    });
+    return user;
+  }
+
+  async deleteUser(id) {
+    await db.users.delete({ id });
+    this.cache.delete(id);
+  }
+}`;
+
+const SAMPLE_NEW = `// UserService.js — v2.0
+import { db } from './database';
+import { hashPassword, verifyPassword } from './crypto';
+import { Logger } from './logger';
+import { EventBus } from './events';
+
+export class UserService {
+  constructor(options = {}) {
+    this.cache = new Map();
+    this.maxRetries = options.maxRetries ?? 5;
+    this.logger = new Logger('UserService');
+    this.events = new EventBus();
+  }
+
+  async getUser(id) {
+    if (this.cache.has(id)) {
+      this.logger.debug(\`Cache hit for user \${id}\`);
+      return this.cache.get(id);
+    }
+    const user = await db.users.findOne({ id });
+    if (user) {
+      this.cache.set(id, user);
+      this.logger.info(\`Loaded user \${id} from database\`);
+    }
+    return user;
+  }
+
+  async createUser(email, password, role = 'user') {
+    const existing = await db.users.findOne({ email });
+    if (existing) {
+      throw new Error(\`Email \${email} is already registered\`);
+    }
+    const hashedPwd = await hashPassword(password);
+    const user = await db.users.create({
+      email,
+      password: hashedPwd,
+      role,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    this.events.emit('user:created', { userId: user.id, email });
+    this.logger.info(\`Created user \${user.id}\`);
+    return user;
+  }
+
+  async deleteUser(id) {
+    const user = await this.getUser(id);
+    if (!user) throw new Error(\`User \${id} not found\`);
+    await db.users.delete({ id });
+    this.cache.delete(id);
+    this.events.emit('user:deleted', { userId: id });
+    this.logger.info(\`Deleted user \${id}\`);
+  }
+
+  async updatePassword(id, oldPassword, newPassword) {
+    const user = await this.getUser(id);
+    if (!user) throw new Error('User not found');
+    const valid = await verifyPassword(oldPassword, user.password);
+    if (!valid) throw new Error('Invalid current password');
+    const hashed = await hashPassword(newPassword);
+    await db.users.update({ id }, { password: hashed, updatedAt: new Date() });
+    this.cache.delete(id);
+    this.logger.info(\`Password updated for user \${id}\`);
+  }
+}`;
+
+/* ═══ PanelSplit — draggable divider between left/right panels ═══
+   The workspace uses a 3-column CSS grid:
+     col 1: left panel  (--split-left, default 1fr)
+     col 2: splitter    (fixed 5px)
+     col 3: right panel (--split-right, derived from remaining space)
+
+   During drag we switch from fr units to px so the split is
+   precise. On double-click we reset to 50/50.
+   Min panel width: 120px.
+═══════════════════════════════════════════════════════════ */
+const PanelSplit = {
+  MIN_W: 120,
+  _pct: 0.5,   // left panel fraction of total available width
+
+  init() {
+    this._pct = Storage.get('diffract_split_pct', 0.5);
+    this._apply();
+
+    // Double-click to reset
+    document.getElementById('panel-splitter').addEventListener('dblclick', () => {
+      this._pct = 0.5;
+      Storage.set('diffract_split_pct', this._pct);
+      this._apply();
+      EditorManager.layout();
+    });
+  },
+
+  _apply() {
+    const ws = document.getElementById('workspace');
+    if (!ws) return;
+    // Use percentage-based fr: convert pct to fractional units
+    // e.g. 0.4 left → "40fr 5px 60fr"
+    const leftFr  = Math.round(this._pct * 1000);
+    const rightFr = 1000 - leftFr;
+    ws.style.setProperty('--split-left',  `${leftFr}fr`);
+    ws.style.setProperty('--split-right', `${rightFr}fr`);
+  },
+
+  startDrag(e) {
+    if (e.button !== 0) return;
+    const splitter = document.getElementById('panel-splitter');
+    const ws       = document.getElementById('workspace');
+    splitter.classList.add('dragging');
+
+    // Capture workspace bounds at drag start
+    const wsRect   = ws.getBoundingClientRect();
+    const splitterW = 5;
+
+    const onMove = (ev) => {
+      const available = wsRect.width - splitterW;
+      const leftPx    = ev.clientX - wsRect.left;
+      // Clamp to min width on both sides
+      const clampedLeft = Math.max(this.MIN_W, Math.min(available - this.MIN_W, leftPx));
+      this._pct = clampedLeft / available;
+      this._apply();
+      ev.preventDefault();
+    };
+
+    const onUp = () => {
+      splitter.classList.remove('dragging');
+      document.getElementById('drag-overlay')?.remove();
+      Storage.set('diffract_split_pct', this._pct);
+      EditorManager.layout();
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup',   onUp);
+    };
+
+    // Overlay captures mouse over Monaco iframes
+    const overlay = document.createElement('div');
+    overlay.id = 'drag-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;cursor:col-resize;';
+    document.body.appendChild(overlay);
+
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup',   onUp);
+    e.preventDefault();
+  },
+};
+
+/* ═══ ToolbarResize — drag-to-resize + collapse/expand toolbar ═══
+   Strategy:
+   - The toolbar row height is driven by a CSS custom property
+     --toolbar-current-h on #app (set inline via style).
+   - Dragging the bottom edge of the toolbar adjusts this live.
+   - Collapsing sets the class toolbar-collapsed on #app (grid row → 0px).
+   - Min height: 32px (single-row toolbar).
+   - Max height: 120px (2.5 rows — no point going bigger).
+   - The height is persisted to localStorage.
+═══════════════════════════════════════════════════════════ */
+const ToolbarResize = {
+  MIN_H:    32,
+  MAX_H:    120,
+  DEFAULT:  48, // matches --toolbar-h var
+  _h:       48,
+  _collapsed: false,
+  _dragging:  false,
+  _startY:    0,
+  _startH:    0,
+
+  init() {
+    this._h = Storage.get('diffract_toolbar_h', this.DEFAULT);
+    this._collapsed = Storage.get('diffract_toolbar_collapsed', false);
+    this._apply();
+  },
+
+  toggle() {
+    this._collapsed = !this._collapsed;
+    Storage.set('diffract_toolbar_collapsed', this._collapsed);
+    this._apply();
+    // Re-layout Monaco after transition
+    setTimeout(() => EditorManager.layout(), 220);
+  },
+
+  _apply() {
+    const app = document.getElementById('app');
+    if (this._collapsed) {
+      app.classList.add('toolbar-collapsed');
+    } else {
+      app.classList.remove('toolbar-collapsed');
+      app.style.setProperty('--toolbar-current-h', this._h + 'px');
+      // Also set the actual toolbar element height so content centres
+      const tb = document.getElementById('toolbar');
+      if (tb) tb.style.height = this._h + 'px';
+    }
+  },
+
+  startDrag(e) {
+    if (e.button !== 0) return;
+    // If collapsed and dragging the strip, first expand to min height
+    if (this._collapsed) {
+      this._collapsed = false;
+      this._h = this.MIN_H;
+      Storage.set('diffract_toolbar_collapsed', false);
+      this._apply();
+    }
+    this._dragging = true;
+    this._startY = e.clientY;
+    this._startH = this._h;
+
+    document.getElementById('toolbar-drag')?.classList.add('dragging');
+
+    // Overlay to capture mouse even over iframes (Monaco)
+    const overlay = document.createElement('div');
+    overlay.id = 'drag-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;cursor:ns-resize;';
+    document.body.appendChild(overlay);
+
+    const onMove = (ev) => {
+      if (!this._dragging) return;
+      const delta = ev.clientY - this._startY;
+      const newH = Math.max(this.MIN_H, Math.min(this.MAX_H, this._startH + delta));
+      this._h = newH;
+      this._apply();
+      // Suppress text selection during drag
+      ev.preventDefault();
+    };
+
+    const onUp = () => {
+      this._dragging = false;
+      document.getElementById('toolbar-drag')?.classList.remove('dragging');
+      document.getElementById('drag-overlay')?.remove();
+      Storage.set('diffract_toolbar_h', this._h);
+      EditorManager.layout();
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    e.preventDefault();
+  },
+};
+
+/* ═══ Boot ═══ */
+window.addEventListener('DOMContentLoaded', () => {
+  ToolbarResize.init();
+  PanelSplit.init();
+  // Small delay to let Monaco CDN scripts settle
+  setTimeout(() => App.init(), 150);
+});
+
+// Handle window resize
+window.addEventListener('resize', () => {
+  EditorManager.layout();
+});
+</script>
+</body>
+</html>
